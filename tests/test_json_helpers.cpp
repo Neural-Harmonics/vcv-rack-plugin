@@ -84,6 +84,82 @@ static int fail_count = 0;
     } \
 } while(0)
 
+/** The JSON-RPC id: the "id" member of the *top-level* object, and only that.
+ *
+ * This used to be `body.find("\"id\"")`, which takes whichever "id" comes first
+ * in byte order anywhere in the request. JSON members are unordered, and a
+ * tools/call body very often carries an "id" of its own inside `arguments`:
+ * vcvrack_set_params passes params:[{"id":N,"value":V}], and delete_module and
+ * delete_cable take {"id":N}. A client that serialises the envelope with "id"
+ * after "params" -- Claude Code does -- therefore got that *argument's* id
+ * echoed back as the response id.
+ *
+ * The failure is nasty because the call still works. The request is parsed and
+ * applied, the reply is sent, and only the id on it is wrong; the client cannot
+ * match the reply to any request it is waiting for, logs "a response for an
+ * unknown message ID", discards it, and waits for ever. The tool call hangs
+ * with no error while its side effect has already happened -- knobs move,
+ * modules disappear -- so it reads as a permissions or transport problem rather
+ * than a parsing one. Exactly the three tools whose arguments contain a bare
+ * "id" were affected, and nothing else.
+ *
+ * So walk the body, tracking nesting depth and string state, and accept "id"
+ * only as a key of the root object.
+ */
+static std::string parseJsonRpcId(const std::string& body) {
+    auto isWs = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+    const size_t n = body.size();
+    size_t i = 0;
+    int depth = 0;
+
+    while (i < n) {
+        const char c = body[i];
+
+        // Strings are skipped wholesale so that braces, brackets or the text
+        // "id" appearing inside one can never be mistaken for structure.
+        if (c == '"') {
+            size_t end = i + 1;
+            while (end < n) {
+                if (body[end] == '\\') { end += 2; continue; }
+                if (body[end] == '"') break;
+                end++;
+            }
+            if (end >= n) break;
+
+            size_t after = end + 1;
+            while (after < n && isWs(body[after])) after++;
+            const bool isKey = (after < n && body[after] == ':');
+
+            if (depth == 1 && isKey && body.compare(i, end - i + 1, "\"id\"") == 0) {
+                size_t v = after + 1;
+                while (v < n && isWs(body[v])) v++;
+                if (v >= n) return "null";
+                if (body[v] == '"') {
+                    size_t e = v + 1;
+                    while (e < n) {
+                        if (body[e] == '\\') { e += 2; continue; }
+                        if (body[e] == '"') break;
+                        e++;
+                    }
+                    return body.substr(v, (e < n ? e : n - 1) - v + 1);
+                }
+                if (body[v] == 'n') return "null";
+                size_t e = v;
+                while (e < n && body[e] != ',' && body[e] != '}' && !isWs(body[e])) e++;
+                return body.substr(v, e - v);
+            }
+
+            i = end + 1;
+            continue;
+        }
+
+        if (c == '{' || c == '[') depth++;
+        else if (c == '}' || c == ']') depth--;
+        i++;
+    }
+    return "null";
+}
+
 // ─── Tests ───────────────────────────────────────────────────────────────────
 
 void test_jsonStr() {
@@ -174,6 +250,30 @@ void test_round_trip_ok() {
 
 // ─── Entry point ─────────────────────────────────────────────────────────────
 
+void test_parseJsonRpcId() {
+    printf("\nparseJsonRpcId()\n");
+
+    // JSON members are unordered. A tools/call whose *arguments* carry an "id"
+    // of their own must still echo the envelope's id, whichever order the
+    // client serialised them in.
+    std::string idFirst = R"({"jsonrpc":"2.0","id":555,"method":"tools/call","params":{"name":"vcvrack_set_params","arguments":{"moduleId":7,"params":[{"id":3,"value":1}]}}})";
+    std::string idLast  = R"({"method":"tools/call","params":{"name":"vcvrack_set_params","arguments":{"moduleId":7,"params":[{"id":3,"value":1}]}},"jsonrpc":"2.0","id":555})";
+    CHECK("envelope id, id before params", parseJsonRpcId(idFirst) == "555");
+    CHECK("envelope id, id after params",  parseJsonRpcId(idLast)  == "555");
+
+    // delete_module / delete_cable take a bare {"id":N} as their argument.
+    std::string del = R"({"method":"tools/call","params":{"name":"vcvrack_delete_module","arguments":{"id":99}},"jsonrpc":"2.0","id":777})";
+    CHECK("nested bare argument id",       parseJsonRpcId(del) == "777");
+
+    CHECK("string id",   parseJsonRpcId(R"({"method":"x","params":{"arguments":{"id":3}},"id":"abc-1"})") == "\"abc-1\"");
+    CHECK("null id",     parseJsonRpcId(R"({"method":"ping","id":null})") == "null");
+    CHECK("absent id",   parseJsonRpcId(R"({"method":"notifications/initialized"})") == "null");
+    CHECK("id inside a string value",
+                         parseJsonRpcId(R"({"method":"x","params":{"note":"the \"id\" field"},"id":42})") == "42");
+    CHECK("whitespace around colon",
+                         parseJsonRpcId("{\"method\":\"x\", \"id\" : 8 }") == "8");
+}
+
 int main() {
     printf("JSON helper unit tests\n%s", std::string(50, '-').c_str());
 
@@ -185,6 +285,7 @@ int main() {
     test_parseJsonString();
     test_parseJsonDouble();
     test_round_trip_ok();
+    test_parseJsonRpcId();
 
     printf("\n%s\n", std::string(50, '-').c_str());
     printf("Results: %d passed, %d failed\n", pass_count, fail_count);

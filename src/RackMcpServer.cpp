@@ -309,30 +309,80 @@ static std::string parseRawValue(const std::string& json, const std::string& key
 }
 
 // Extract the JSON-RPC "id" field as raw JSON (preserves number/string/null type)
+/** The JSON-RPC id: the "id" member of the *top-level* object, and only that.
+ *
+ * This used to be `body.find("\"id\"")`, which takes whichever "id" comes first
+ * in byte order anywhere in the request. JSON members are unordered, and a
+ * tools/call body very often carries an "id" of its own inside `arguments`:
+ * vcvrack_set_params passes params:[{"id":N,"value":V}], and delete_module and
+ * delete_cable take {"id":N}. A client that serialises the envelope with "id"
+ * after "params" -- Claude Code does -- therefore got that *argument's* id
+ * echoed back as the response id.
+ *
+ * The failure is nasty because the call still works. The request is parsed and
+ * applied, the reply is sent, and only the id on it is wrong; the client cannot
+ * match the reply to any request it is waiting for, logs "a response for an
+ * unknown message ID", discards it, and waits for ever. The tool call hangs
+ * with no error while its side effect has already happened -- knobs move,
+ * modules disappear -- so it reads as a permissions or transport problem rather
+ * than a parsing one. Exactly the three tools whose arguments contain a bare
+ * "id" were affected, and nothing else.
+ *
+ * So walk the body, tracking nesting depth and string state, and accept "id"
+ * only as a key of the root object.
+ */
 static std::string parseJsonRpcId(const std::string& body) {
-    std::string key = "\"id\"";
-    auto pos = body.find(key);
-    if (pos == std::string::npos) return "null";
-    pos += key.size();
-    while (pos < body.size() && (body[pos] == ' ' || body[pos] == ':' || body[pos] == '\t')) pos++;
-    if (pos >= body.size()) return "null";
-    char c = body[pos];
-    if (c == '"') {
-        auto end = pos + 1;
-        while (end < body.size()) {
-            if (body[end] == '\\') { end += 2; continue; }
-            if (body[end] == '"') break;
-            end++;
+    auto isWs = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+    const size_t n = body.size();
+    size_t i = 0;
+    int depth = 0;
+
+    while (i < n) {
+        const char c = body[i];
+
+        // Strings are skipped wholesale so that braces, brackets or the text
+        // "id" appearing inside one can never be mistaken for structure.
+        if (c == '"') {
+            size_t end = i + 1;
+            while (end < n) {
+                if (body[end] == '\\') { end += 2; continue; }
+                if (body[end] == '"') break;
+                end++;
+            }
+            if (end >= n) break;
+
+            size_t after = end + 1;
+            while (after < n && isWs(body[after])) after++;
+            const bool isKey = (after < n && body[after] == ':');
+
+            if (depth == 1 && isKey && body.compare(i, end - i + 1, "\"id\"") == 0) {
+                size_t v = after + 1;
+                while (v < n && isWs(body[v])) v++;
+                if (v >= n) return "null";
+                if (body[v] == '"') {
+                    size_t e = v + 1;
+                    while (e < n) {
+                        if (body[e] == '\\') { e += 2; continue; }
+                        if (body[e] == '"') break;
+                        e++;
+                    }
+                    return body.substr(v, (e < n ? e : n - 1) - v + 1);
+                }
+                if (body[v] == 'n') return "null";
+                size_t e = v;
+                while (e < n && body[e] != ',' && body[e] != '}' && !isWs(body[e])) e++;
+                return body.substr(v, e - v);
+            }
+
+            i = end + 1;
+            continue;
         }
-        return body.substr(pos, end - pos + 1);
-    } else if (c == 'n') {
-        return "null";
-    } else {
-        auto end = pos;
-        while (end < body.size() && body[end] != ',' && body[end] != '}'
-               && body[end] != ' ' && body[end] != '\r' && body[end] != '\n') end++;
-        return body.substr(pos, end - pos);
+
+        if (c == '{' || c == '[') depth++;
+        else if (c == '}' || c == ']') depth--;
+        i++;
     }
+    return "null";
 }
 
 // ─── JSON-RPC 2.0 / MCP response builders ─────────────────────────────────

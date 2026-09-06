@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented in this file.
 
+## Unreleased
+
+- fixed `tools/call` responses echoing a nested argument `id` as the JSON-RPC id, which made `vcvrack_set_params`, `vcvrack_delete_module` and `vcvrack_delete_cable` appear to hang in MCP clients that serialise `"id"` after `"params"`
+- added `parseJsonRpcId()` unit tests covering member order, nested argument ids, string and null ids
+
 ## 2.1.0
 
 - bumped plugin metadata for the `2.1.0` release
