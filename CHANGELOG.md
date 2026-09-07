@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented in this file.
 
+## Unreleased
+
+- set an explicit keep-alive timeout on the HTTP server so a pooled connection is not closed after 5 seconds of idle, which made the next request on it fail with `ECONNRESET`
+- added an integration test covering connection reuse across an idle gap
+
 ## 2.1.0
 
 - bumped plugin metadata for the `2.1.0` release

@@ -1677,6 +1677,25 @@ void RackHttpServer::setupRoutes() {
 
 void RackHttpServer::start() {
     setupRoutes();
+
+    // cpp-httplib defaults to closing an idle keep-alive connection after 5
+    // seconds, and after 100 requests on it. Those defaults suit a browser,
+    // which opens connections in bursts and can transparently retry a GET. They
+    // do not suit this server: an MCP client holds one pooled connection for a
+    // whole session and reuses it after arbitrary gaps -- however long the model
+    // spends reasoning or editing files between two tool calls -- and its
+    // requests are POSTs, which a client may not safely replay.
+    //
+    // With the defaults, a call made more than five seconds after the previous
+    // one races the server's own close. Reproducible on a single connection:
+    // two requests 1 s apart both succeed; 8 s apart, the second raises
+    // ECONNRESET.
+    //
+    // Five minutes is longer than any realistic gap between tool calls while
+    // still reclaiming connections from clients that have gone away.
+    svr.set_keep_alive_timeout(300);
+    svr.set_keep_alive_max_count(1000000);
+
     running = true;
     serverThread = std::thread([this]() {
         INFO("[RackMcpServer] Port %d", port);
