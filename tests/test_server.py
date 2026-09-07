@@ -17,6 +17,8 @@ import json
 import argparse
 import urllib.request
 import urllib.error
+import http.client
+import time
 
 PASS = "\033[32mPASS\033[0m"
 FAIL = "\033[31mFAIL\033[0m"
@@ -256,6 +258,40 @@ def test_cors_headers(base):
 
 # ─── Main ───────────────────────────────────────────────────────────────────
 
+def test_keep_alive_reuse(base):
+    """A pooled connection must survive an idle gap longer than the old 5s default.
+
+    cpp-httplib closes an idle keep-alive connection after 5 seconds unless the
+    server says otherwise. MCP clients hold one connection for a whole session
+    and reuse it after arbitrary gaps, so with the default the next request
+    races the close and fails with ECONNRESET. This reuses a single connection
+    across an 8 second pause, which fails against the default and passes once
+    the server sets its own keep-alive timeout.
+    """
+    host = base.split("//", 1)[1]
+    hostname, _, port = host.partition(":")
+    conn = http.client.HTTPConnection(hostname, int(port or 80), timeout=20)
+    try:
+        conn.request("GET", "/status")
+        first = conn.getresponse()
+        first.read()
+        check("first request on the connection", first.status == 200,
+              f"status {first.status}")
+
+        time.sleep(8)
+
+        conn.request("GET", "/status")
+        second = conn.getresponse()
+        second.read()
+        check("same connection reused after 8s idle", second.status == 200,
+              f"status {second.status}")
+    except (ConnectionResetError, http.client.RemoteDisconnected) as e:
+        check("same connection reused after 8s idle", False,
+              f"{type(e).__name__}: server closed the idle connection")
+    finally:
+        conn.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description="VCV Rack MCP Server integration tests")
     parser.add_argument("--port", type=int, default=2600)
@@ -281,6 +317,8 @@ def main():
     run_test("GET /modules/unknown", lambda: test_module_not_found(base))
     run_test("GET /cables",          lambda: test_cables_list(base))
     run_test("CORS headers",         lambda: test_cors_headers(base))
+    run_test("keep-alive connection reuse",
+             lambda: test_keep_alive_reuse(base))
     run_test("add / inspect / set-param / remove module",
              lambda: test_add_inspect_remove(base))
     run_test("connect / disconnect cable",
