@@ -335,6 +335,29 @@ static std::string parseJsonRpcId(const std::string& body) {
     }
 }
 
+// ─── Cable colors ─────────────────────────────────────────────────────────
+
+// Names of Rack's cable palette slots, in the order Rack ships them.
+static const char* CABLE_COLOR_NAMES[] = {"red", "yellow", "green", "blue", "purple"};
+
+// Resolves a name to the matching slot of settings::cableColors, so a cable can only
+// ever take a color Rack itself offers, and a patch built here stays consistent with
+// one the user has recolored in Rack's preferences. Returns false for an empty or
+// unknown name, leaving the caller on the auto-rotating color.
+static bool parseCableColor(const std::string& spec, NVGcolor& out) {
+    if (spec.empty()) return false;
+    std::string s;
+    for (char c : spec) s += (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+
+    for (size_t i = 0; i < sizeof(CABLE_COLOR_NAMES) / sizeof(*CABLE_COLOR_NAMES); i++) {
+        if (s != CABLE_COLOR_NAMES[i]) continue;
+        if (i >= settings::cableColors.size()) return false;
+        out = settings::cableColors[i];
+        return true;
+    }
+    return false;
+}
+
 // ─── JSON-RPC 2.0 / MCP response builders ─────────────────────────────────
 
 static std::string mcpOk(const std::string& id, const std::string& result) {
@@ -444,7 +467,7 @@ static const char* MCP_TOOLS_JSON = R"json([
 {"name":"vcvrack_get_params","description":"Get all parameters of a module with names, value ranges, current raw values, display strings, and switch options when available. Use this before setting params because many Rack controls are normalized knob values rather than Hz or seconds.","inputSchema":{"type":"object","properties":{"moduleId":{"type":"integer","description":"Module ID"}},"required":["moduleId"]}},
 {"name":"vcvrack_set_params","description":"Set one or more parameters on a module. Always call vcvrack_get_params first to discover parameter IDs, min/max ranges, display strings, and switch options. Prefer small batches, keep values inside the reported min/max range, and re-read params after writing to confirm the change applied.","inputSchema":{"type":"object","properties":{"moduleId":{"type":"integer","description":"Module ID"},"params":{"type":"array","description":"Array of parameter updates","items":{"type":"object","properties":{"id":{"type":"integer","description":"Parameter index (0-based)"},"value":{"type":"number","description":"New parameter value"}},"required":["id","value"]}}},"required":["moduleId","params"]}},
 {"name":"vcvrack_list_cables","description":"List all cable connections in the current patch.","inputSchema":{"type":"object","properties":{}}},
-{"name":"vcvrack_add_cable","description":"Connect an output port to an input port with a patch cable.","inputSchema":{"type":"object","properties":{"outputModuleId":{"type":"integer","description":"Source module ID"},"outputId":{"type":"integer","description":"Output port index (0-based)"},"inputModuleId":{"type":"integer","description":"Destination module ID"},"inputId":{"type":"integer","description":"Input port index (0-based)"}},"required":["outputModuleId","outputId","inputModuleId","inputId"]}},
+{"name":"vcvrack_add_cable","description":"Connect an output port to an input port with a patch cable. Pass 'color' to make the signal type readable at a glance — a common convention is red for audio, yellow for V/Oct pitch, green for modulation, blue for clocks/triggers/gates.","inputSchema":{"type":"object","properties":{"outputModuleId":{"type":"integer","description":"Source module ID"},"outputId":{"type":"integer","description":"Output port index (0-based)"},"inputModuleId":{"type":"integer","description":"Destination module ID"},"inputId":{"type":"integer","description":"Input port index (0-based)"},"color":{"type":"string","enum":["red","yellow","green","blue","purple"],"description":"Optional cable color, taken from Rack's own cable palette. Defaults to Rack's auto-rotating color."}},"required":["outputModuleId","outputId","inputModuleId","inputId"]}},
 {"name":"vcvrack_delete_cable","description":"Remove a cable connection by cable ID.","inputSchema":{"type":"object","properties":{"id":{"type":"integer","description":"Cable ID"}},"required":["id"]}},
 {"name":"vcvrack_get_sample_rate","description":"Get the current audio engine sample rate in Hz.","inputSchema":{"type":"object","properties":{}}},
 {"name":"vcvrack_search_library","description":"Search the installed plugin library for modules. Two modes:\n1. Single search: pass 'q' and/or 'tags'.\n2. Multi-search: pass 'queries' array to find needed module groups in ONE call (each keyed by its 'label' in the response). Always prefer multi-search when building a patch.\n\nIMPORTANT: 'tags' must use real VCV Rack Browser tag names (not module-type shorthand). Common valid tags: 'Oscillator', 'Filter', 'Amplifier', 'Envelope Generator', 'LFO', 'Sequencer', 'Mixer', 'Effect', 'Utility'. For example, use 'Filter' instead of 'VCF', and 'Amplifier' instead of 'VCA'.","inputSchema":{"type":"object","properties":{"q":{"type":"string","description":"Search query matching slug, name, or description (single search)"},"tags":{"type":"string","description":"Tag filter using VCV Rack tag names, e.g. 'Oscillator', 'Filter', 'Amplifier', 'Envelope Generator', 'LFO', 'Mixer' (single search). Avoid shorthand like 'VCF'/'VCA'."},"queries":{"type":"array","description":"Multi-search: array of independent queries returned grouped by label. Use to find all needed module types in one call.","items":{"type":"object","properties":{"label":{"type":"string","description":"Key for these results in the response e.g. 'osc', 'filter', 'amp'"},"q":{"type":"string","description":"Search query"},"tags":{"type":"string","description":"Tag filter using VCV Rack tag names, e.g. 'Oscillator', 'Filter', 'Amplifier'"}},"required":["label"]}}},"required":[]}},
@@ -1072,8 +1095,10 @@ std::string RackHttpServer::dispatchTool(const std::string& name, const std::str
             int64_t inM  = (int64_t)parseJsonDouble(args, "inputModuleId", -1);
             int outP = (int)parseJsonDouble(args, "outputId", 0);
             int inP  = (int)parseJsonDouble(args, "inputId", 0);
+            NVGcolor color;
+            bool haveColor = parseCableColor(parseJsonString(args, "color"), color);
             int64_t cableId = -1;
-            if (!taskQueue->postSync([rackApp, outM, outP, inM, inP, &cableId]() {
+            if (!taskQueue->postSync([rackApp, outM, outP, inM, inP, haveColor, color, &cableId]() {
                 if (!rackApp->engine || !rackApp->scene || !rackApp->scene->rack) return;
                 engine::Module* oMod = rackApp->engine->getModule(outM);
                 engine::Module* iMod = rackApp->engine->getModule(inM);
@@ -1090,7 +1115,7 @@ std::string RackHttpServer::dispatchTool(const std::string& name, const std::str
                 rackApp->engine->addCable(c);
                 cableId = c->id;
                 app::CableWidget* cw = new app::CableWidget;
-                cw->color = rackApp->scene->rack->getNextCableColor();
+                cw->color = haveColor ? color : rackApp->scene->rack->getNextCableColor();
                 cw->setCable(c);
                 cw->outputPort = oPort;
                 cw->inputPort = iPort;
@@ -1538,9 +1563,11 @@ void RackHttpServer::setupRoutes() {
             if (!rackApp || !rackApp->engine || !rackApp->scene || !rackApp->scene->rack) { res.status = 503; res.set_content(err("Engine not available"), "application/json"); return; }
             int64_t outM = (int64_t)parseJsonDouble(req.body, "outputModuleId", -1), inM = (int64_t)parseJsonDouble(req.body, "inputModuleId", -1);
             int outP = (int)parseJsonDouble(req.body, "outputId", 0), inP = (int)parseJsonDouble(req.body, "inputId", 0);
+            NVGcolor color;
+            bool haveColor = parseCableColor(parseJsonString(req.body, "color"), color);
             int64_t cableId = -1;
-            
-            if (!taskQueue->postSync([rackApp, outM, outP, inM, inP, &cableId]() {
+
+            if (!taskQueue->postSync([rackApp, outM, outP, inM, inP, haveColor, color, &cableId]() {
                 if (!rackApp->engine || !rackApp->scene || !rackApp->scene->rack) return;
                 engine::Module* oMod = rackApp->engine->getModule(outM);
                 engine::Module* iMod = rackApp->engine->getModule(inM);
@@ -1565,7 +1592,7 @@ void RackHttpServer::setupRoutes() {
 
                 // 2. Create UI cable widget
                 app::CableWidget* cw = new app::CableWidget;
-                cw->color = rackApp->scene->rack->getNextCableColor();
+                cw->color = haveColor ? color : rackApp->scene->rack->getNextCableColor();
                 cw->setCable(c);
                 cw->outputPort = oPort;
                 cw->inputPort = iPort;

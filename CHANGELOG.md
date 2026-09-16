@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented in this file.
 
+## Unreleased
+
+- `vcvrack_add_cable` and `POST /cables` now accept an optional `color`
+  (`red`, `yellow`, `green`, `blue`, `purple`), resolved against Rack's own cable
+  palette, so generated patches can carry a readable signal-type convention.
+  Omitting it keeps the previous behaviour.
+
 ## 2.1.0
 
 - bumped plugin metadata for the `2.1.0` release

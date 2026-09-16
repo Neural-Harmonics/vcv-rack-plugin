@@ -196,6 +196,22 @@ curl -s -X POST http://127.0.0.1:2600/modules/1/params \
   -d '{"params":[{"id":0,"value":0.0}]}' | python3 -m json.tool
 ```
 
+Cables take an optional `color`, which makes a generated patch readable at a glance.
+The accepted values are the slots of Rack's own cable palette — `red`, `yellow`,
+`green`, `blue`, `purple` — so a cable can only take a color Rack itself offers, and
+recoloring the palette in Rack's preferences changes these too. Omit it to keep Rack's
+auto-rotating color.
+
+```bash
+curl -s -X POST http://127.0.0.1:2600/cables \
+  -H "Content-Type: application/json" \
+  -d '{"outputModuleId":1,"outputId":0,"inputModuleId":2,"inputId":0,"color":"red"}' | python3 -m json.tool
+```
+
+The plugin does not impose a meaning on any color. One convention many patchers use is
+red for audio, yellow for V/Oct pitch, green for modulation, and blue for clocks,
+triggers and gates — decide the scheme in your client and pass the color you want.
+
 Important notes for parameter automation:
 
 - Call `GET /modules/:id/params` first and use the returned `name`, `min`, `max`, `value`, `displayValue`, and optional `options` fields as the source of truth.
@@ -315,7 +331,7 @@ All responses use one of these envelopes:
 | `GET` | `/modules/:id/params` | - | List parameter values |
 | `POST` | `/modules/:id/params` | `{params:[{id,value}]}` | Set parameters |
 | `GET` | `/cables` | - | List cables |
-| `POST` | `/cables` | `{outputModuleId, outputId, inputModuleId, inputId}` | Create a cable |
+| `POST` | `/cables` | `{outputModuleId, outputId, inputModuleId, inputId, color?}` | Create a cable |
 | `DELETE` | `/cables/:id` | - | Remove a cable |
 | `GET` | `/sample-rate` | - | Return sample rate |
 | `GET` | `/library` | `?q=&tags=` | Search installed plugins/modules |
