@@ -310,29 +310,53 @@ static std::string parseRawValue(const std::string& json, const std::string& key
 
 // Extract the JSON-RPC "id" field as raw JSON (preserves number/string/null type)
 static std::string parseJsonRpcId(const std::string& body) {
-    std::string key = "\"id\"";
-    auto pos = body.find(key);
-    if (pos == std::string::npos) return "null";
-    pos += key.size();
-    while (pos < body.size() && (body[pos] == ' ' || body[pos] == ':' || body[pos] == '\t')) pos++;
+    auto isWs = [](char ch) { return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r'; };
+
+    // Only the "id" of the top-level envelope identifies the request. Taking the first
+    // "id" found anywhere also matches ids nested in the arguments — vcvrack_set_params
+    // carries params:[{"id":..,"value":..}] — and echoing a nested id back strands the
+    // client, which waits forever for a reply whose id it can never match.
+    size_t valuePos = std::string::npos;
+    int depth = 0;
+    for (size_t i = 0; i < body.size(); i++) {
+        char c = body[i];
+        if (c == '{' || c == '[') { depth++; continue; }
+        if (c == '}' || c == ']') { depth--; continue; }
+        if (c != '"') continue;
+
+        if (depth == 1 && body.compare(i, 4, "\"id\"") == 0) {
+            size_t j = i + 4;
+            while (j < body.size() && isWs(body[j])) j++;
+            if (j < body.size() && body[j] == ':') { valuePos = j + 1; break; }
+        }
+        // Skip the string literal, so quoted text is never scanned as structure.
+        for (i++; i < body.size(); i++) {
+            if (body[i] == '\\') { i++; continue; }
+            if (body[i] == '"') break;
+        }
+    }
+    if (valuePos == std::string::npos) return "null";
+
+    size_t pos = valuePos;
+    while (pos < body.size() && isWs(body[pos])) pos++;
     if (pos >= body.size()) return "null";
+
     char c = body[pos];
     if (c == '"') {
-        auto end = pos + 1;
+        size_t end = pos + 1;
         while (end < body.size()) {
             if (body[end] == '\\') { end += 2; continue; }
             if (body[end] == '"') break;
             end++;
         }
+        if (end >= body.size()) return "null";
         return body.substr(pos, end - pos + 1);
-    } else if (c == 'n') {
-        return "null";
-    } else {
-        auto end = pos;
-        while (end < body.size() && body[end] != ',' && body[end] != '}'
-               && body[end] != ' ' && body[end] != '\r' && body[end] != '\n') end++;
-        return body.substr(pos, end - pos);
     }
+    if (c == 'n') return "null";
+
+    size_t end = pos;
+    while (end < body.size() && body[end] != ',' && body[end] != '}' && !isWs(body[end])) end++;
+    return body.substr(pos, end - pos);
 }
 
 // ─── JSON-RPC 2.0 / MCP response builders ─────────────────────────────────

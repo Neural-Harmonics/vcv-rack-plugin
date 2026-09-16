@@ -235,12 +235,19 @@ Example prompts:
 
 ## Troubleshooting MCP timeouts
 
-If an MCP tool such as `vcvrack_set_params` reports a timeout:
+`vcvrack_set_params` used to hang until the client's timeout even though the parameters
+were applied. That was a response-routing bug: the server read the first `"id"` it found
+anywhere in the request body, and `set_params` is the only tool whose arguments carry
+their own `"id"` keys (`params: [{"id": .., "value": ..}]`). Clients that serialize the
+JSON-RPC `id` after `params` got a reply stamped with a param id they were never waiting
+on. Fixed — there is no need to split writes into small batches to work around it.
+
+If a tool still reports a timeout:
 
 1. Make sure VCV Rack is still open, the patch is active, and the `MCP Server` module LED is green.
 2. Check that Rack is responsive and not blocked by a dialog, browser search field, menu, or file picker.
 3. Retry the workflow in this order: `vcvrack_get_status` -> `vcvrack_get_module` -> `vcvrack_get_params` -> `vcvrack_set_params`.
-4. Write one or two params at a time and keep values inside the reported `min` and `max` range.
+4. Keep values inside the reported `min` and `max` range.
 5. Re-read params after each write instead of assuming the model guessed the control mapping correctly.
 
 ### Cursor or another MCP client

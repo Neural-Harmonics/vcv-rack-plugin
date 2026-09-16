@@ -69,6 +69,56 @@ static double parseJsonDouble(const std::string& json, const std::string& key, d
     catch (...) { return def; }
 }
 
+static std::string parseJsonRpcId(const std::string& body) {
+    auto isWs = [](char ch) { return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r'; };
+
+    // Only the "id" of the top-level envelope identifies the request. Taking the first
+    // "id" found anywhere also matches ids nested in the arguments — vcvrack_set_params
+    // carries params:[{"id":..,"value":..}] — and echoing a nested id back strands the
+    // client, which waits forever for a reply whose id it can never match.
+    size_t valuePos = std::string::npos;
+    int depth = 0;
+    for (size_t i = 0; i < body.size(); i++) {
+        char c = body[i];
+        if (c == '{' || c == '[') { depth++; continue; }
+        if (c == '}' || c == ']') { depth--; continue; }
+        if (c != '"') continue;
+
+        if (depth == 1 && body.compare(i, 4, "\"id\"") == 0) {
+            size_t j = i + 4;
+            while (j < body.size() && isWs(body[j])) j++;
+            if (j < body.size() && body[j] == ':') { valuePos = j + 1; break; }
+        }
+        // Skip the string literal, so quoted text is never scanned as structure.
+        for (i++; i < body.size(); i++) {
+            if (body[i] == '\\') { i++; continue; }
+            if (body[i] == '"') break;
+        }
+    }
+    if (valuePos == std::string::npos) return "null";
+
+    size_t pos = valuePos;
+    while (pos < body.size() && isWs(body[pos])) pos++;
+    if (pos >= body.size()) return "null";
+
+    char c = body[pos];
+    if (c == '"') {
+        size_t end = pos + 1;
+        while (end < body.size()) {
+            if (body[end] == '\\') { end += 2; continue; }
+            if (body[end] == '"') break;
+            end++;
+        }
+        if (end >= body.size()) return "null";
+        return body.substr(pos, end - pos + 1);
+    }
+    if (c == 'n') return "null";
+
+    size_t end = pos;
+    while (end < body.size() && body[end] != ',' && body[end] != '}' && !isWs(body[end])) end++;
+    return body.substr(pos, end - pos);
+}
+
 // ─── Minimal test framework ──────────────────────────────────────────────────
 
 static int pass_count = 0;
@@ -153,6 +203,45 @@ void test_parseJsonDouble() {
     CHECK("empty → default",     parseJsonDouble("", "x", -1.0) == -1.0);
 }
 
+void test_parseJsonRpcId() {
+    printf("\nparseJsonRpcId()\n");
+
+    // Simple envelopes, id first.
+    CHECK("numeric id",
+          parseJsonRpcId(R"({"jsonrpc":"2.0","id":1,"method":"ping"})") == "1");
+    CHECK("string id",
+          parseJsonRpcId(R"({"jsonrpc":"2.0","id":"abc","method":"ping"})") == "\"abc\"");
+    CHECK("null id",
+          parseJsonRpcId(R"({"jsonrpc":"2.0","id":null,"method":"ping"})") == "null");
+    CHECK("missing id → null",
+          parseJsonRpcId(R"({"jsonrpc":"2.0","method":"ping"})") == "null");
+
+    // A tools/call whose *arguments* contain their own "id" keys. vcvrack_set_params
+    // is the real case: params is an array of {"id":..,"value":..} objects. The
+    // top-level id must win, whichever order the client serializes members in,
+    // otherwise the server answers an id the client never asked about and the
+    // client waits for a reply that never comes.
+    std::string idLast =
+        R"({"jsonrpc":"2.0","method":"tools/call","params":{"name":"vcvrack_set_params",)"
+        R"("arguments":{"moduleId":123,"params":[{"id":3,"value":0.45}]}},"id":99999})";
+    CHECK("nested param id does not shadow top-level id",
+          parseJsonRpcId(idLast) == "99999");
+
+    std::string idFirst =
+        R"({"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"vcvrack_set_params",)"
+        R"("arguments":{"moduleId":123,"params":[{"id":3,"value":0.45}]}}})";
+    CHECK("top-level id read when it comes first",
+          parseJsonRpcId(idFirst) == "42");
+
+    // Whitespace / pretty-printed bodies.
+    CHECK("pretty-printed id",
+          parseJsonRpcId("{\n  \"method\": \"ping\",\n  \"id\": 7\n}") == "7");
+
+    // An "id" appearing inside a string value must not be mistaken for the key.
+    CHECK("id inside string value ignored",
+          parseJsonRpcId(R"({"method":"say \"id\" loud","id":5})") == "5");
+}
+
 void test_round_trip_ok() {
     printf("\nRound-trip: ok() response parsing\n");
     // Build a typical /status response body and verify it round-trips through
@@ -184,6 +273,7 @@ int main() {
     test_err_wrapper();
     test_parseJsonString();
     test_parseJsonDouble();
+    test_parseJsonRpcId();
     test_round_trip_ok();
 
     printf("\n%s\n", std::string(50, '-').c_str());
